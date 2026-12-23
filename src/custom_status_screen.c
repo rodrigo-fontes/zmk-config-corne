@@ -3,7 +3,7 @@
  *
  * The Corne OLEDs are mounted vertically, so the stock horizontal ZMK screen is
  * drawn sideways. Like the original nice!oled firmware, we draw on a 32x128
- * portrait canvas with crisp 1-bit pixel fonts (Unscii) and rotate it 90
+ * portrait canvas with a crisp built-in 5x7 1-bit pixel font and rotate it 90
  * degrees onto the physical 128x32 panel.
  *
  * Left (central):  while typing -> battery %, USB/BT profile + connection, active
@@ -29,9 +29,6 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #include <zmk/event_manager.h>
 #include <zmk/events/position_state_changed.h>
 
-#if !defined(LV_FONT_UNSCII_8) || !LV_FONT_UNSCII_8
-#error "Enable CONFIG_LV_FONT_UNSCII_8"
-#endif
 
 #define PHYS_W 128
 #define PHYS_H 32
@@ -61,51 +58,110 @@ static void port_hline(int px0, int px1, int py, bool on) {
 
 /* ---------------------------------------------------------------- fonts */
 
-static int text_width(const lv_font_t *font, const char *s) {
-    int w = 0;
-    for (; *s; s++) {
-        lv_font_glyph_dsc_t g;
-        if (lv_font_get_glyph_dsc(font, &g, (uint8_t)*s, 0)) {
-            w += g.adv_w;
-        }
+/* ---------------------------------------------------------------- 5x7 pixel font
+ * Self-contained 1-bit glyphs (no LVGL font loader). Each glyph: 7 rows, low 5 bits,
+ * bit 4 = leftmost column. Index = ASCII - 0x20.
+ */
+#define FONT_FIRST 0x20
+#define FONT_LAST 0x5A
+static const uint8_t font5x7[][7] = {
+    {0x00,0x00,0x00,0x00,0x00,0x00,0x00}, /*   */
+    {0x04,0x04,0x04,0x04,0x04,0x00,0x04}, /* ! */
+    {0x0A,0x0A,0x00,0x00,0x00,0x00,0x00}, /* " */
+    {0x0A,0x0A,0x1F,0x0A,0x1F,0x0A,0x0A}, /* # */
+    {0x04,0x0F,0x14,0x0E,0x05,0x1E,0x04}, /* $ */
+    {0x18,0x19,0x02,0x04,0x08,0x13,0x03}, /* % */
+    {0x0C,0x12,0x14,0x08,0x15,0x12,0x0D}, /* & */
+    {0x04,0x04,0x00,0x00,0x00,0x00,0x00}, /* ' */
+    {0x02,0x04,0x08,0x08,0x08,0x04,0x02}, /* ( */
+    {0x08,0x04,0x02,0x02,0x02,0x04,0x08}, /* ) */
+    {0x00,0x04,0x15,0x0E,0x15,0x04,0x00}, /* * */
+    {0x00,0x04,0x04,0x1F,0x04,0x04,0x00}, /* + */
+    {0x00,0x00,0x00,0x00,0x00,0x04,0x08}, /* , */
+    {0x00,0x00,0x00,0x1F,0x00,0x00,0x00}, /* - */
+    {0x00,0x00,0x00,0x00,0x00,0x00,0x04}, /* . */
+    {0x00,0x01,0x02,0x04,0x08,0x10,0x00}, /* / */
+    {0x0E,0x11,0x13,0x15,0x19,0x11,0x0E}, /* 0 */
+    {0x04,0x0C,0x04,0x04,0x04,0x04,0x0E}, /* 1 */
+    {0x0E,0x11,0x01,0x02,0x04,0x08,0x1F}, /* 2 */
+    {0x1F,0x02,0x04,0x02,0x01,0x11,0x0E}, /* 3 */
+    {0x02,0x06,0x0A,0x12,0x1F,0x02,0x02}, /* 4 */
+    {0x1F,0x10,0x1E,0x01,0x01,0x11,0x0E}, /* 5 */
+    {0x06,0x08,0x10,0x1E,0x11,0x11,0x0E}, /* 6 */
+    {0x1F,0x01,0x02,0x04,0x08,0x08,0x08}, /* 7 */
+    {0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E}, /* 8 */
+    {0x0E,0x11,0x11,0x0F,0x01,0x02,0x0C}, /* 9 */
+    {0x00,0x04,0x00,0x00,0x04,0x00,0x00}, /* : */
+    {0x00,0x04,0x00,0x00,0x04,0x08,0x00}, /* ; */
+    {0x02,0x04,0x08,0x10,0x08,0x04,0x02}, /* < */
+    {0x00,0x00,0x1F,0x00,0x1F,0x00,0x00}, /* = */
+    {0x08,0x04,0x02,0x01,0x02,0x04,0x08}, /* > */
+    {0x0E,0x11,0x01,0x02,0x04,0x00,0x04}, /* ? */
+    {0x0E,0x11,0x17,0x15,0x17,0x10,0x0E}, /* @ */
+    {0x0E,0x11,0x11,0x1F,0x11,0x11,0x11}, /* A */
+    {0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E}, /* B */
+    {0x0E,0x11,0x10,0x10,0x10,0x11,0x0E}, /* C */
+    {0x1E,0x11,0x11,0x11,0x11,0x11,0x1E}, /* D */
+    {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F}, /* E */
+    {0x1F,0x10,0x10,0x1E,0x10,0x10,0x10}, /* F */
+    {0x0E,0x11,0x10,0x17,0x11,0x11,0x0F}, /* G */
+    {0x11,0x11,0x11,0x1F,0x11,0x11,0x11}, /* H */
+    {0x0E,0x04,0x04,0x04,0x04,0x04,0x0E}, /* I */
+    {0x07,0x02,0x02,0x02,0x02,0x12,0x0C}, /* J */
+    {0x11,0x12,0x14,0x18,0x14,0x12,0x11}, /* K */
+    {0x10,0x10,0x10,0x10,0x10,0x10,0x1F}, /* L */
+    {0x11,0x1B,0x15,0x15,0x11,0x11,0x11}, /* M */
+    {0x11,0x19,0x15,0x13,0x11,0x11,0x11}, /* N */
+    {0x0E,0x11,0x11,0x11,0x11,0x11,0x0E}, /* O */
+    {0x1E,0x11,0x11,0x1E,0x10,0x10,0x10}, /* P */
+    {0x0E,0x11,0x11,0x11,0x15,0x12,0x0D}, /* Q */
+    {0x1E,0x11,0x11,0x1E,0x14,0x12,0x11}, /* R */
+    {0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E}, /* S */
+    {0x1F,0x04,0x04,0x04,0x04,0x04,0x04}, /* T */
+    {0x11,0x11,0x11,0x11,0x11,0x11,0x0E}, /* U */
+    {0x11,0x11,0x11,0x11,0x11,0x0A,0x04}, /* V */
+    {0x11,0x11,0x11,0x15,0x15,0x1B,0x11}, /* W */
+    {0x11,0x11,0x0A,0x04,0x0A,0x11,0x11}, /* X */
+    {0x11,0x11,0x0A,0x04,0x04,0x04,0x04}, /* Y */
+    {0x1F,0x01,0x02,0x04,0x08,0x10,0x1F}, /* Z */
+};
+
+static const uint8_t *glyph_rows(char ch) {
+    if (ch >= 'a' && ch <= 'z') {
+        ch -= 'a' - 'A';
     }
-    return w;
+    if (ch < FONT_FIRST || ch > FONT_LAST) {
+        ch = '?';
+    }
+    return font5x7[ch - FONT_FIRST];
 }
 
-/* Draw text with its top at portrait y = top. Returns advance width. */
-static int port_text(const lv_font_t *font, const char *s, int x, int top) {
-    int pen = x;
-    int baseline = top + font->line_height - font->base_line;
+/* Text width in portrait pixels: 5*scale per glyph + 1*scale spacing. */
+static int text_width(const char *s, int scale) {
+    int n = (int)strlen(s);
+    return n == 0 ? 0 : n * 6 * scale - scale;
+}
 
+static void port_text(const char *s, int x, int top, int scale) {
     for (; *s; s++) {
-        lv_font_glyph_dsc_t g;
-        memset(&g, 0, sizeof(g));
-        if (!lv_font_get_glyph_dsc(font, &g, (uint8_t)*s, 0)) {
-            continue;
-        }
-        g.req_raw_bitmap = 1;
-        const uint8_t *bm = lv_font_get_glyph_bitmap(&g, NULL);
-        if (bm != NULL && g.box_w > 0 && g.box_h > 0) {
-            int gx = pen + g.ofs_x;
-            int gy = baseline - g.box_h - g.ofs_y;
-            uint32_t bit = 0;
-            for (int row = 0; row < g.box_h; row++) {
-                for (int col = 0; col < g.box_w; col++, bit++) {
-                    if (bm[bit >> 3] & (0x80 >> (bit & 7))) {
-                        port_px(gx + col, gy + row, true);
+        const uint8_t *rows = glyph_rows(*s);
+        for (int r = 0; r < 7; r++) {
+            for (int c = 0; c < 5; c++) {
+                if (rows[r] & (0x10 >> c)) {
+                    for (int dy = 0; dy < scale; dy++) {
+                        for (int dx = 0; dx < scale; dx++) {
+                            port_px(x + c * scale + dx, top + r * scale + dy, true);
+                        }
                     }
                 }
             }
         }
-        lv_font_glyph_release_draw_data(&g);
-        pen += g.adv_w;
+        x += 6 * scale;
     }
-    return pen - x;
 }
 
-static void port_text_centered(const lv_font_t *font, const char *s, int top) {
-    int w = text_width(font, s);
-    port_text(font, s, (PORT_W - w) / 2, top);
+static void port_text_centered(const char *s, int top, int scale) {
+    port_text(s, (PORT_W - text_width(s, scale)) / 2, top, scale);
 }
 
 /* 4x7 pixel font for small labels (portrait). */
@@ -221,7 +277,7 @@ static void redraw(void) {
     }
     /* Battery */
     snprintf(buf, sizeof(buf), "%u%%", s.battery);
-    port_text_centered(&lv_font_unscii_8, buf, 3);
+    port_text_centered(buf, 3, 1);
     if (s.usb_powered) {
         port_hline(8, 23, 14, true);
     }
@@ -229,12 +285,12 @@ static void redraw(void) {
 
     /* Output: USB / BT profile + state */
     if (s.is_usb) {
-        port_text_centered(&lv_font_unscii_8, "USB", 23);
-        port_text_centered(&lv_font_unscii_8, s.connected ? "OK" : "--", 34);
+        port_text_centered("USB", 23, 1);
+        port_text_centered(s.connected ? "OK" : "--", 34, 1);
     } else {
         snprintf(buf, sizeof(buf), "BT%d", s.profile + 1);
-        port_text_centered(&lv_font_unscii_8, buf, 23);
-        port_text_centered(&lv_font_unscii_8, !s.bonded ? "PAR" : (s.connected ? "OK" : "--"), 34);
+        port_text_centered(buf, 23, 1);
+        port_text_centered(!s.bonded ? "PAR" : (s.connected ? "OK" : "--"), 34, 1);
     }
     port_hline(2, 29, 46, true);
 
@@ -245,31 +301,31 @@ static void redraw(void) {
         snprintf(buf, sizeof(buf), "L%u", s.layer_index);
     }
     buf[4] = '\0';
-    if (text_width(&lv_font_unscii_16, buf) <= PORT_W) {
-        port_text_centered(&lv_font_unscii_16, buf, 54);
+    if (text_width(buf, 2) <= PORT_W) {
+        port_text_centered(buf, 52, 2);
     } else {
-        port_text_centered(&lv_font_unscii_8, buf, 58);
+        port_text_centered(buf, 56, 1);
     }
     port_hline(2, 29, 76, true);
 
     /* WPM */
     port_tiny_label((PORT_W - 14) / 2, 82);
     snprintf(buf, sizeof(buf), "%d", s.wpm);
-    port_text_centered(&lv_font_unscii_16, buf, 92);
+    port_text_centered(buf, 92, 2);
 #else
     if (!s.show_status) {
         draw_logo_landscape();
     } else {
         char buf[16];
-        port_text_centered(&lv_font_unscii_8, "LINK", 8);
-        port_text_centered(&lv_font_unscii_16, s.split_connected ? "OK" : "--", 20);
+        port_text_centered("LINK", 8, 1);
+        port_text_centered(s.split_connected ? "OK" : "--", 18, 2);
         port_hline(2, 29, 44, true);
-        port_text_centered(&lv_font_unscii_8, "BAT", 52);
+        port_text_centered("BAT", 52, 1);
         snprintf(buf, sizeof(buf), "%u%%", s.battery);
-        if (text_width(&lv_font_unscii_16, buf) <= PORT_W) {
-            port_text_centered(&lv_font_unscii_16, buf, 64);
+        if (text_width(buf, 2) <= PORT_W) {
+            port_text_centered(buf, 62, 2);
         } else {
-            port_text_centered(&lv_font_unscii_8, buf, 66);
+            port_text_centered(buf, 66, 1);
         }
         if (s.usb_powered) {
             port_hline(8, 23, 84, true);
@@ -422,7 +478,7 @@ static void idle_work_cb(struct k_work *work) {
     k_mutex_unlock(&st_mutex);
     redraw();
     if (!idle) {
-        k_work_reschedule(&idle_work, K_MSEC(500));
+        k_work_reschedule_for_queue(zmk_display_work_q(), &idle_work, K_MSEC(500));
     }
 }
 
@@ -431,7 +487,7 @@ static int key_listener_cb(const zmk_event_t *eh) {
     const struct zmk_position_state_changed *ev = as_zmk_position_state_changed(eh);
     if (ev != NULL && ev->state) {
         last_key_time = k_uptime_get();
-        k_work_reschedule(&idle_work, K_NO_WAIT);
+        k_work_reschedule_for_queue(zmk_display_work_q(), &idle_work, K_NO_WAIT);
     }
     return ZMK_EV_EVENT_BUBBLE;
 }
