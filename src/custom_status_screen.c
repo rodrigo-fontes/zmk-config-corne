@@ -32,6 +32,16 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #include <zmk/events/activity_state_changed.h>
 #include <zmk/events/position_state_changed.h>
 
+/* The Caps Lock badge lives on the right half; the left one only forwards the state. */
+#define SHOW_CAPS                                                                                  \
+    (IS_ENABLED(CONFIG_ZMK_SPLIT_PERIPHERAL_HID_INDICATORS) &&                                     \
+     !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL))
+
+#if SHOW_CAPS
+#include <dt-bindings/zmk/hid_usage.h>
+#include <zmk/events/hid_indicators_changed.h>
+#endif
+
 #define PHYS_W 128
 #define PHYS_H 32
 #define PORT_W 32  /* portrait width  */
@@ -175,7 +185,7 @@ static int text_width(const char *s, int scale) {
     return n == 0 ? 0 : n * 6 * scale - scale;
 }
 
-static void port_text(const char *s, int x, int top, int scale) {
+static void port_text_px(const char *s, int x, int top, int scale, bool on) {
     for (; *s; s++) {
         const uint8_t *rows = glyph_rows(*s);
         for (int r = 0; r < 7; r++) {
@@ -183,7 +193,7 @@ static void port_text(const char *s, int x, int top, int scale) {
                 if (rows[r] & (0x10 >> c)) {
                     for (int dy = 0; dy < scale; dy++) {
                         for (int dx = 0; dx < scale; dx++) {
-                            port_px(x + c * scale + dx, top + r * scale + dy, true);
+                            port_px(x + c * scale + dx, top + r * scale + dy, on);
                         }
                     }
                 }
@@ -194,7 +204,7 @@ static void port_text(const char *s, int x, int top, int scale) {
 }
 
 static void port_text_centered(const char *s, int top, int scale) {
-    port_text(s, (PORT_W - text_width(s, scale)) / 2, top, scale);
+    port_text_px(s, (PORT_W - text_width(s, scale)) / 2, top, scale, true);
 }
 
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
@@ -381,6 +391,24 @@ static void draw_logo_landscape(void) {
 }
 #endif
 
+#if SHOW_CAPS
+/* Caps Lock as last reported by the left half. Written from the system work queue. */
+static atomic_t caps_on;
+
+#define CAPS_TOP 98
+#define CAPS_BOTTOM 116
+
+/* Lit full-width pill with dark "CAPS"; nothing at all when Caps Lock is off. */
+static void draw_caps_badge(void) {
+    for (int y = CAPS_TOP; y <= CAPS_BOTTOM; y++) {
+        int edge = MIN(y - CAPS_TOP, CAPS_BOTTOM - y);
+        int inset = edge == 0 ? 2 : (edge == 1 ? 1 : 0);
+        port_hline(1 + inset, PORT_W - 2 - inset, y, true);
+    }
+    port_text_px("CAPS", (PORT_W - text_width("CAPS", 1)) / 2, CAPS_TOP + 6, 1, false);
+}
+#endif
+
 static void redraw(void) {
     k_mutex_lock(&st_mutex, K_FOREVER);
     struct screen_state s = st;
@@ -451,6 +479,11 @@ static void redraw(void) {
         if (s.usb_powered) {
             port_hline(8, 23, 84, true);
         }
+#if SHOW_CAPS
+        if (atomic_get(&caps_on)) {
+            draw_caps_badge();
+        }
+#endif
     }
 #endif
 
@@ -578,6 +611,11 @@ ZMK_SUBSCRIPTION(widget_wpm, zmk_wpm_state_changed);
 #include <zmk/events/split_peripheral_status_changed.h>
 
 static void link_update_cb(bool connected) {
+#if SHOW_CAPS
+    if (!connected) {
+        atomic_set(&caps_on, 0); /* unknown without the left half, which resends it on connect */
+    }
+#endif
     k_mutex_lock(&st_mutex, K_FOREVER);
     st.split_connected = connected;
     k_mutex_unlock(&st_mutex);
@@ -673,6 +711,37 @@ static int idle_anim_activity_cb(const zmk_event_t *eh) {
 
 ZMK_LISTENER(corne_oled_idle_anim, idle_anim_activity_cb);
 ZMK_SUBSCRIPTION(corne_oled_idle_anim, zmk_activity_state_changed);
+
+#if SHOW_CAPS
+/* Show the status for IDLE_AFTER_MS when Caps Lock toggles, also from the idle logo. */
+static void caps_work_cb(struct k_work *work) {
+    k_mutex_lock(&st_mutex, K_FOREVER);
+    st.show_status = true;
+    k_mutex_unlock(&st_mutex);
+    redraw();
+    k_work_reschedule_for_queue(zmk_display_work_q(), &idle_work, K_MSEC(IDLE_AFTER_MS));
+}
+static K_WORK_DEFINE(caps_work, caps_work_cb);
+
+static int caps_listener_cb(const zmk_event_t *eh) {
+    const struct zmk_hid_indicators_changed *ev = as_zmk_hid_indicators_changed(eh);
+    if (ev == NULL) {
+        return ZMK_EV_EVENT_BUBBLE;
+    }
+    atomic_val_t on = (ev->indicators & BIT(HID_USAGE_LED_CAPS_LOCK - 1)) ? 1 : 0;
+    /* Repeated reports and the other lock keys change nothing. While the panel is blanked only
+     * the state is stored: the key that wakes it up draws the status with the current value. */
+    if (atomic_set(&caps_on, on) != on && zmk_display_is_initialized() &&
+        zmk_activity_get_state() == ZMK_ACTIVITY_ACTIVE) {
+        atomic_set(&last_key_time, (atomic_val_t)k_uptime_get_32());
+        k_work_submit_to_queue(zmk_display_work_q(), &caps_work);
+    }
+    return ZMK_EV_EVENT_BUBBLE;
+}
+
+ZMK_LISTENER(corne_oled_caps, caps_listener_cb);
+ZMK_SUBSCRIPTION(corne_oled_caps, zmk_hid_indicators_changed);
+#endif /* SHOW_CAPS */
 
 /* ---------------------------------------------------------------- screen */
 
