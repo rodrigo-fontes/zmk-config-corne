@@ -35,8 +35,29 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #define PORT_W 32  /* portrait width  */
 #define PORT_H 128 /* portrait height */
 
-static lv_obj_t *canvas;
-static LV_ATTRIBUTE_MEM_ALIGN uint8_t canvas_buf[LV_DRAW_BUF_SIZE(PHYS_W, PHYS_H, LV_COLOR_FORMAT_L8)];
+static lv_obj_t *fb_img;
+
+/* Direct 1-bit framebuffer shown by a plain lv_image (no lv_canvas, no L8 buffer):
+ * 8-byte 2-entry BGRA palette + 16 bytes/row * 32 rows = 520 bytes. */
+#define FB_STRIDE (PHYS_W / 8)
+#define FB_PALETTE 8
+static LV_ATTRIBUTE_MEM_ALIGN uint8_t fb_buf[FB_PALETTE + FB_STRIDE * PHYS_H] = {
+    0x00, 0x00, 0x00, 0xFF, /* index 0: black */
+    0xFF, 0xFF, 0xFF, 0xFF, /* index 1: white */
+};
+
+static lv_image_dsc_t fb_dsc = {
+    .header = {
+        .magic = LV_IMAGE_HEADER_MAGIC,
+        .cf = LV_COLOR_FORMAT_I1,
+        .flags = 0,
+        .w = PHYS_W,
+        .h = PHYS_H,
+        .stride = FB_STRIDE,
+    },
+    .data_size = sizeof(fb_buf),
+    .data = fb_buf,
+};
 
 /* ---------------------------------------------------------------- pixels */
 
@@ -44,7 +65,13 @@ static inline void phys_px(int x, int y, bool on) {
     if (x < 0 || x >= PHYS_W || y < 0 || y >= PHYS_H) {
         return;
     }
-    lv_canvas_set_px(canvas, x, y, on ? lv_color_white() : lv_color_black(), LV_OPA_COVER);
+    uint8_t *b = &fb_buf[FB_PALETTE + y * FB_STRIDE + (x >> 3)];
+    uint8_t mask = 0x80 >> (x & 7);
+    if (on) {
+        *b |= mask;
+    } else {
+        *b &= (uint8_t)~mask;
+    }
 }
 
 /* Portrait -> physical, 90 degrees clockwise: (px, py) -> (127 - py, px). */
@@ -265,14 +292,14 @@ static void redraw(void) {
     struct screen_state s = st;
     k_mutex_unlock(&st_mutex);
 
-    lv_canvas_fill_bg(canvas, lv_color_black(), LV_OPA_COVER);
+    memset(fb_buf + FB_PALETTE, 0, FB_STRIDE * PHYS_H);
 
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
     char buf[16];
 
     if (!s.show_status) {
         draw_pet_portrait();
-        lv_obj_invalidate(canvas);
+        lv_obj_invalidate(fb_img);
         return;
     }
     /* Battery */
@@ -333,7 +360,7 @@ static void redraw(void) {
     }
 #endif
 
-    lv_obj_invalidate(canvas);
+    lv_obj_invalidate(fb_img);
 }
 
 /* ---------------------------------------------------------------- listeners */
@@ -500,13 +527,18 @@ ZMK_SUBSCRIPTION(corne_oled_keys, zmk_position_state_changed);
 lv_obj_t *zmk_display_status_screen(void) {
     lv_obj_t *screen = lv_obj_create(NULL);
 
-    canvas = lv_canvas_create(screen);
-    lv_canvas_set_buffer(canvas, canvas_buf, PHYS_W, PHYS_H, LV_COLOR_FORMAT_L8);
-    lv_obj_align(canvas, LV_ALIGN_TOP_LEFT, 0, 0);
-    lv_obj_set_style_border_width(canvas, 0, 0);
-    lv_obj_set_style_pad_all(canvas, 0, 0);
+    fb_img = lv_image_create(screen);
+    lv_image_set_src(fb_img, &fb_dsc);
+    lv_obj_align(fb_img, LV_ALIGN_TOP_LEFT, 0, 0);
+    lv_obj_set_style_pad_all(screen, 0, 0);
+    lv_obj_set_style_border_width(screen, 0, 0);
     lv_obj_set_style_bg_color(screen, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
+
+    /* Prepare idle handling before any widget init (widget init calls redraw). */
+    k_work_init_delayable(&idle_work, idle_work_cb);
+    last_key_time = k_uptime_get();
+    st.show_status = true; /* show status right after power-on */
 
     widget_bat_init();
 
@@ -517,9 +549,9 @@ lv_obj_t *zmk_display_status_screen(void) {
 #else
     widget_link_init();
 #endif
-    k_work_init_delayable(&idle_work, idle_work_cb);
-    st.show_status = false;
 
     redraw();
+    /* After IDLE_AFTER_MS without keys, switch to the pet (left) / logo (right). */
+    k_work_reschedule_for_queue(zmk_display_work_q(), &idle_work, K_MSEC(IDLE_AFTER_MS));
     return screen;
 }
