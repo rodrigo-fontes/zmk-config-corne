@@ -10,7 +10,8 @@
  *                  layer name, WPM; when idle (5 s without keys) -> FlipKin pet
  *                  (polvo companion, original sprite) animated until the display blanks.
  * Right (peripheral): while typing -> split link + battery,
- *                     when idle -> FlipKin logo drawn horizontally (128x32).
+ *                     when idle -> FlipKin logo drawn horizontally (128x32), animated
+ *                     ("reading a page") until the display blanks.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -299,16 +300,84 @@ static void idle_work_cb(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(idle_work, idle_work_cb);
 
 #if !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+/* Idle animation "reading a page": both pages get written line by line, the page flips with a
+ * sparkle, and the four slanted bars rise in a wave. Everything else is the plain logo. */
+#define LOGO_FRAMES 24    /* one full loop: 4.8 s */
+#define LOGO_FRAME_MS 200 /* a full 512-byte update takes ~47 ms on the 100 kHz OLED bus */
+#define LOGO_BARS_X 105   /* the bars are the only pixels from here to the right edge */
+
+static uint8_t logo_frame; /* display queue only */
+
+static void phys_fill(int x0, int x1, int y0, int y1, bool on) {
+    for (int y = y0; y <= y1; y++) {
+        for (int x = x0; x <= x1; x++) {
+            phys_px(x, y, on);
+        }
+    }
+}
+
+static const struct {
+    uint8_t x, w, y0, y1;
+} logo_text_lines[] = {
+    {5, 7, 13, 14}, {5, 6, 16, 16}, {5, 7, 18, 18},    /* left page */
+    {19, 7, 13, 14}, {19, 7, 16, 16}, {19, 5, 18, 18}, /* right page */
+};
+
+static void draw_logo_book(int frame) {
+    bool flipping = frame == 18 || frame == 19;
+
+    phys_fill(5, 11, 13, 18, false);
+    phys_fill(19, 25, 13, 18, false);
+    if (flipping) {
+        int x = frame == 18 ? 25 : 19;
+        phys_fill(x - 1, x, 11, 22, true);
+    } else {
+        for (int i = 0; i < ARRAY_SIZE(logo_text_lines); i++) {
+            int step = CLAMP(frame - i * 3 + 1, 0, 3); /* 3 frames per line */
+            int w = logo_text_lines[i].w * step / 3;
+            phys_fill(logo_text_lines[i].x, logo_text_lines[i].x + w - 1, logo_text_lines[i].y0,
+                      logo_text_lines[i].y1, true);
+        }
+    }
+
+    if (frame >= 18 && frame <= 21) { /* big sparkle */
+        phys_fill(23, 28, 5, 9, false);
+        phys_fill(23, 27, 7, 7, true);
+        phys_fill(25, 25, 5, 9, true);
+    }
+    if (frame >= 18 && frame <= 20) { /* bookmark tab hops 1 px */
+        phys_fill(14, 16, 7, 9, false);
+        phys_px(15, 7, true);
+        phys_fill(14, 16, 8, 8, true);
+    }
+}
+
 static void draw_logo_landscape(void) {
     const lv_image_dsc_t *img = &flipkin_logo;
     const uint8_t *data = img->data + 8; /* skip 2-entry BGRA palette */
     uint32_t stride = img->header.stride;
+    int wave = (logo_frame / 2) % 6; /* bars up to this one are visible; this one is lifted */
+
     for (int y = 0; y < img->header.h && y < PHYS_H; y++) {
+        int bar = -1; /* every row crosses the four bars left to right, so count the runs */
+        bool prev = false;
         for (int x = 0; x < img->header.w && x < PHYS_W; x++) {
             bool on = data[y * stride + (x >> 3)] & (0x80 >> (x & 7));
-            phys_px(x, y, on);
+            if (x < LOGO_BARS_X) {
+                phys_px(x, y, on);
+                continue;
+            }
+            if (on && !prev) {
+                bar++;
+            }
+            prev = on;
+            phys_px(x, y, on && bar < wave);
+            if (on && bar == wave) {
+                phys_px(x, y - 1, true);
+            }
         }
     }
+    draw_logo_book(logo_frame);
 }
 #endif
 
@@ -546,6 +615,20 @@ static void idle_work_cb(struct k_work *work) {
         k_work_reschedule_for_queue(zmk_display_work_q(), &idle_work, K_MSEC(PET_FRAME_MS));
         return;
     }
+#else
+    if (!show_status) {
+        /* Same rules for the logo on the right half. */
+        if (changed) {
+            logo_frame = 0;
+        } else if (zmk_activity_get_state() == ZMK_ACTIVITY_ACTIVE) {
+            logo_frame = (logo_frame + 1) % LOGO_FRAMES;
+        } else {
+            return;
+        }
+        redraw();
+        k_work_reschedule_for_queue(zmk_display_work_q(), &idle_work, K_MSEC(LOGO_FRAME_MS));
+        return;
+    }
 #endif
 
     if (changed) {
@@ -574,9 +657,8 @@ static int key_listener_cb(const zmk_event_t *eh) {
 ZMK_LISTENER(corne_oled_keys, key_listener_cb);
 ZMK_SUBSCRIPTION(corne_oled_keys, zmk_position_state_changed);
 
-#if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
-/* Stop the pet when the panel blanks (30 s) or sleeps, and resume when it lights up again. */
-static int pet_activity_cb(const zmk_event_t *eh) {
+/* Stop the pet / logo when the panel blanks (30 s) or sleeps, and resume when it lights up again. */
+static int idle_anim_activity_cb(const zmk_event_t *eh) {
     const struct zmk_activity_state_changed *ev = as_zmk_activity_state_changed(eh);
     if (ev == NULL || !zmk_display_is_initialized()) {
         return ZMK_EV_EVENT_BUBBLE;
@@ -589,9 +671,8 @@ static int pet_activity_cb(const zmk_event_t *eh) {
     return ZMK_EV_EVENT_BUBBLE;
 }
 
-ZMK_LISTENER(corne_oled_pet, pet_activity_cb);
-ZMK_SUBSCRIPTION(corne_oled_pet, zmk_activity_state_changed);
-#endif
+ZMK_LISTENER(corne_oled_idle_anim, idle_anim_activity_cb);
+ZMK_SUBSCRIPTION(corne_oled_idle_anim, zmk_activity_state_changed);
 
 /* ---------------------------------------------------------------- screen */
 
