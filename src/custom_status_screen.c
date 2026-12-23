@@ -6,8 +6,10 @@
  * portrait canvas with crisp 1-bit pixel fonts (Unscii) and rotate it 90
  * degrees onto the physical 128x32 panel.
  *
- * Left (central):  battery %, USB/BT profile + connection, active layer name, WPM.
- * Right (peripheral): while typing (any key, either half) -> split link + battery,
+ * Left (central):  while typing -> battery %, USB/BT profile + connection, active
+ *                  layer name, WPM; when idle (5 s without keys) -> FlipKin pet
+ *                  (polvo companion, original 1-bit sprite from FlipKin Bit).
+ * Right (peripheral): while typing -> split link + battery,
  *                     when idle -> FlipKin logo drawn horizontally (128x32).
  *
  * SPDX-License-Identifier: MIT
@@ -125,6 +127,43 @@ static void port_tiny_label(int x, int top) {
     }
 }
 
+
+/* FlipKin pet (polvo companheiro), 15x14, from flipkin-bit motor frame "parado" t=0. */
+#define PET_W 15
+#define PET_H 14
+static const char *const flipkin_pet[PET_H] = {
+    ".....######....",
+    "...##......##..",
+    "..#..........#.",
+    ".#..##....##..#",
+    ".#............#",
+    ".#............#",
+    "..#..........#.",
+    "..#.########.#.",
+    ".#.#.#....#.#..",
+    "#..#..#..#..#..",
+    ".#.#.#....#.#..",
+    "...#........##.",
+    "...............",
+    "#.#.#.#.#.#.#.#",
+};
+
+static void draw_pet_portrait(void) {
+    int x0 = (PORT_W - PET_W * 2) / 2;
+    int y0 = (PORT_H - PET_H * 2) / 2;
+    for (int y = 0; y < PET_H; y++) {
+        for (int x = 0; x < PET_W; x++) {
+            if (flipkin_pet[y][x] == '#') {
+                for (int dy = 0; dy < 2; dy++) {
+                    for (int dx = 0; dx < 2; dx++) {
+                        port_px(x0 + x * 2 + dx, y0 + y * 2 + dy, true);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /* ---------------------------------------------------------------- state */
 
 struct screen_state {
@@ -146,10 +185,10 @@ static K_MUTEX_DEFINE(st_mutex);
 
 #if !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
 extern const lv_image_dsc_t flipkin_logo;
+#endif
 #define IDLE_AFTER_MS 5000
 static int64_t last_key_time = -1000000;
 static struct k_work_delayable idle_work;
-#endif
 
 static void draw_logo_landscape(void) {
 #if !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
@@ -175,6 +214,11 @@ static void redraw(void) {
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
     char buf[16];
 
+    if (!s.show_status) {
+        draw_pet_portrait();
+        lv_obj_invalidate(canvas);
+        return;
+    }
     /* Battery */
     snprintf(buf, sizeof(buf), "%u%%", s.battery);
     port_text_centered(&lv_font_unscii_8, buf, 3);
@@ -368,6 +412,9 @@ static bool link_get_state(const zmk_event_t *eh) { return zmk_split_bt_peripher
 ZMK_DISPLAY_WIDGET_LISTENER(widget_link, bool, link_update_cb, link_get_state)
 ZMK_SUBSCRIPTION(widget_link, zmk_split_peripheral_status_changed);
 
+
+#endif /* CONFIG_ZMK_SPLIT_ROLE_CENTRAL */
+
 static void idle_work_cb(struct k_work *work) {
     bool idle = (k_uptime_get() - last_key_time) >= IDLE_AFTER_MS;
     k_mutex_lock(&st_mutex, K_FOREVER);
@@ -379,7 +426,7 @@ static void idle_work_cb(struct k_work *work) {
     }
 }
 
-/* Key presses on the right half. */
+/* Key presses: on the central (left) this includes both halves; on the peripheral only its own keys. */
 static int key_listener_cb(const zmk_event_t *eh) {
     const struct zmk_position_state_changed *ev = as_zmk_position_state_changed(eh);
     if (ev != NULL && ev->state) {
@@ -391,8 +438,6 @@ static int key_listener_cb(const zmk_event_t *eh) {
 
 ZMK_LISTENER(corne_oled_keys, key_listener_cb);
 ZMK_SUBSCRIPTION(corne_oled_keys, zmk_position_state_changed);
-
-#endif /* CONFIG_ZMK_SPLIT_ROLE_CENTRAL */
 
 /* ---------------------------------------------------------------- screen */
 
@@ -415,9 +460,9 @@ lv_obj_t *zmk_display_status_screen(void) {
     widget_wpm_init();
 #else
     widget_link_init();
+#endif
     k_work_init_delayable(&idle_work, idle_work_cb);
     st.show_status = false;
-#endif
 
     redraw();
     return screen;
