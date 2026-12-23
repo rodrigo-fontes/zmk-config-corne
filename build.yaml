@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=https://zmk.dev/schema/build-matrix-schema.json
+---
+include:
+  - board: nice_nano
+    shield: corne_left
+    snippet: studio-rpc-usb-uart
+    artifact-name: corne_left-nice_nano-zmk
+  - board: nice_nano
+    shield: corne_right
+    artifact-name: corne_right-nice_nano-zmk
+  - board: nice_nano
+    shield: settings_reset
+    artifact-name: settings_reset-nice_nano-zmk

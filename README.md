@@ -1,0 +1,42 @@
+# zmk-config-corne
+
+Firmware ZMK do Corne (nice!nano v2, OLED SSD1306 128x32, RGB WS2812) do Rodrigo Fontes,
+com o layout estilo Glove80 (camadas **BAS**, **LOW**, **RAI**, **MAG**) e ZMK Studio habilitado.
+
+## Hardware
+
+| Item | Valor |
+| --- | --- |
+| Controladora | nice!nano v2 (`nice_nano`, revisão padrão 2.0.0 no ZMK atual) |
+| Shield | `corne_left` / `corne_right` (6 colunas, 42 teclas, layout físico `foostan_corne_6col_layout`) |
+| Display | SSD1306 128x32 I2C |
+| RGB | WS2812 underglow |
+| Nome Bluetooth/USB | `Corne_Oled_RGB` |
+
+## Arquivos gerados pelo GitHub Actions
+
+- `corne_left-nice_nano-zmk.uf2` — metade esquerda (central), com ZMK Studio via USB
+- `corne_right-nice_nano-zmk.uf2` — metade direita (periférica)
+- `settings_reset-nice_nano-zmk.uf2` — limpa as configurações salvas (Bluetooth/pareamento das metades)
+
+## Telas OLED (tela de status padrão do ZMK)
+
+- **Esquerda (central):** saída USB ou perfil Bluetooth + estado da conexão (canto superior esquerdo),
+  bateria da esquerda em % (superior direito), camada ativa `BAS`/`LOW`/`RAI`/`MAG` (inferior esquerdo),
+  WPM (inferior direito).
+- **Direita (periférica):** estado da conexão com a metade esquerda e bateria da direita em %.
+
+A bateria da direita também é reportada ao computador como um segundo serviço de bateria (proxy).
+
+## Como gravar
+
+1. Antes de gravar, se ainda não tiver, faça backup do firmware original de cada metade:
+   dê dois cliques no reset e copie o `CURRENT.UF2` do drive que aparece.
+2. Se as metades não se conectarem depois da gravação, grave `settings_reset` em cada metade,
+   depois grave o firmware novo em cada uma (esquerda e direita).
+3. Para gravar: dois cliques rápidos no reset da metade, copie o `.uf2` correspondente para o drive.
+
+## ZMK Studio
+
+Conecte a metade esquerda por USB e abra https://zmk.studio. O desbloqueio (`&studio_unlock`)
+está na camada MAG, polegar esquerdo do meio.
