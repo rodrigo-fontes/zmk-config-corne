@@ -19,12 +19,15 @@ com o layout estilo Glove80 (camadas **BAS**, **LOW**, **RAI**, **MAG**) e ZMK S
 - `corne_right-nice_nano-zmk.uf2` — metade direita (periférica)
 - `settings_reset-nice_nano-zmk.uf2` — limpa as configurações salvas (Bluetooth/pareamento das metades)
 
-## Telas OLED (tela de status padrão do ZMK)
+## Telas OLED (`src/custom_status_screen.c`)
 
-- **Esquerda (central):** saída USB ou perfil Bluetooth + estado da conexão (canto superior esquerdo),
-  bateria da esquerda em % (superior direito), camada ativa `BAS`/`LOW`/`RAI`/`MAG` (inferior esquerdo),
-  WPM (inferior direito).
-- **Direita (periférica):** estado da conexão com a metade esquerda e bateria da direita em %.
+- **Esquerda (central):** bateria em %, USB ou perfil Bluetooth + conexão, camada ativa
+  (`BAS`/`LOW`/`RAI`/`MAG`) e WPM; após 5 s sem teclas, o pet do FlipKin.
+- **Direita (periférica):** conexão com a esquerda e bateria em %; após 5 s sem teclas nela, a logo do FlipKin.
+- Após 30 s sem teclas a tela e os LEDs apagam; qualquer tecla acende de novo.
+
+O pino VCC (`EXT_POWER`) alimenta os LEDs **e** o OLED. Por isso
+`CONFIG_ZMK_RGB_UNDERGLOW_EXT_POWER` precisa ficar em `n` (ver `src/oled_power.c`).
 
 A bateria da direita também é reportada ao computador como um segundo serviço de bateria (proxy).
 

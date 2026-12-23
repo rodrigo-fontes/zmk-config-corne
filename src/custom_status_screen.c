@@ -29,7 +29,6 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #include <zmk/event_manager.h>
 #include <zmk/events/position_state_changed.h>
 
-
 #define PHYS_W 128
 #define PHYS_H 32
 #define PORT_W 32  /* portrait width  */
@@ -38,12 +37,16 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 static lv_obj_t *fb_img;
 
 /* Direct 1-bit framebuffer shown by a plain lv_image (no lv_canvas, no L8 buffer):
- * 8-byte 2-entry BGRA palette + 16 bytes/row * 32 rows = 520 bytes. */
+ * 8-byte 2-entry BGRA palette + 16 bytes/row * 32 rows = 520 bytes.
+ *
+ * The Corne panel is declared "inversion-on", so on this display LVGL *white* ends up as
+ * dark pixels and LVGL *black* as lit pixels (that is why ZMK's stock screen uses a light
+ * theme). Bit 1 in our framebuffer means "lit", hence index 0 = white and index 1 = black. */
 #define FB_STRIDE (PHYS_W / 8)
 #define FB_PALETTE 8
 static LV_ATTRIBUTE_MEM_ALIGN uint8_t fb_buf[FB_PALETTE + FB_STRIDE * PHYS_H] = {
-    0x00, 0x00, 0x00, 0xFF, /* index 0: black */
-    0xFF, 0xFF, 0xFF, 0xFF, /* index 1: white */
+    0xFF, 0xFF, 0xFF, 0xFF, /* index 0: dark pixel */
+    0x00, 0x00, 0x00, 0xFF, /* index 1: lit pixel  */
 };
 
 static lv_image_dsc_t fb_dsc = {
@@ -191,25 +194,7 @@ static void port_text_centered(const char *s, int top, int scale) {
     port_text(s, (PORT_W - text_width(s, scale)) / 2, top, scale);
 }
 
-/* 4x7 pixel font for small labels (portrait). */
-static const uint8_t tiny_glyphs[][7] = {
-    /* W */ {0x9, 0x9, 0x9, 0x9, 0x9, 0xF, 0x9},
-    /* P */ {0xE, 0x9, 0x9, 0xE, 0x8, 0x8, 0x8},
-    /* M */ {0x9, 0xF, 0xF, 0x9, 0x9, 0x9, 0x9},
-};
-
-static void port_tiny_label(int x, int top) {
-    for (int i = 0; i < 3; i++) {
-        for (int r = 0; r < 7; r++) {
-            for (int c = 0; c < 4; c++) {
-                if (tiny_glyphs[i][r] & (0x8 >> c)) {
-                    port_px(x + i * 5 + c, top + r, true);
-                }
-            }
-        }
-    }
-}
-
+#if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
 
 /* FlipKin pet (polvo companheiro), 15x14, from flipkin-bit motor frame "parado" t=0. */
 #define PET_W 15
@@ -247,6 +232,8 @@ static void draw_pet_portrait(void) {
     }
 }
 
+#endif /* CONFIG_ZMK_SPLIT_ROLE_CENTRAL */
+
 /* ---------------------------------------------------------------- state */
 
 struct screen_state {
@@ -270,11 +257,12 @@ static K_MUTEX_DEFINE(st_mutex);
 extern const lv_image_dsc_t flipkin_logo;
 #endif
 #define IDLE_AFTER_MS 5000
-static int64_t last_key_time = -1000000;
-static struct k_work_delayable idle_work;
+static atomic_t last_key_time; /* k_uptime_get_32() of the last key press */
+static void idle_work_cb(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(idle_work, idle_work_cb);
 
-static void draw_logo_landscape(void) {
 #if !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+static void draw_logo_landscape(void) {
     const lv_image_dsc_t *img = &flipkin_logo;
     const uint8_t *data = img->data + 8; /* skip 2-entry BGRA palette */
     uint32_t stride = img->header.stride;
@@ -284,8 +272,8 @@ static void draw_logo_landscape(void) {
             phys_px(x, y, on);
         }
     }
-#endif
 }
+#endif
 
 static void redraw(void) {
     k_mutex_lock(&st_mutex, K_FOREVER);
@@ -336,7 +324,7 @@ static void redraw(void) {
     port_hline(2, 29, 76, true);
 
     /* WPM */
-    port_tiny_label((PORT_W - 14) / 2, 82);
+    port_text_centered("WPM", 82, 1);
     snprintf(buf, sizeof(buf), "%d", s.wpm);
     port_text_centered(buf, 92, 2);
 #else
@@ -499,13 +487,20 @@ ZMK_SUBSCRIPTION(widget_link, zmk_split_peripheral_status_changed);
 #endif /* CONFIG_ZMK_SPLIT_ROLE_CENTRAL */
 
 static void idle_work_cb(struct k_work *work) {
-    bool idle = (k_uptime_get() - last_key_time) >= IDLE_AFTER_MS;
+    uint32_t since_key = k_uptime_get_32() - (uint32_t)atomic_get(&last_key_time);
+    bool show_status = since_key < IDLE_AFTER_MS;
+
     k_mutex_lock(&st_mutex, K_FOREVER);
-    st.show_status = !idle;
+    bool changed = st.show_status != show_status;
+    st.show_status = show_status;
     k_mutex_unlock(&st_mutex);
-    redraw();
-    if (!idle) {
-        k_work_reschedule_for_queue(zmk_display_work_q(), &idle_work, K_MSEC(500));
+
+    if (changed) {
+        redraw();
+    }
+    if (show_status) {
+        k_work_reschedule_for_queue(zmk_display_work_q(), &idle_work,
+                                    K_MSEC(IDLE_AFTER_MS - since_key));
     }
 }
 
@@ -513,8 +508,12 @@ static void idle_work_cb(struct k_work *work) {
 static int key_listener_cb(const zmk_event_t *eh) {
     const struct zmk_position_state_changed *ev = as_zmk_position_state_changed(eh);
     if (ev != NULL && ev->state) {
-        last_key_time = k_uptime_get();
-        k_work_reschedule_for_queue(zmk_display_work_q(), &idle_work, K_NO_WAIT);
+        atomic_set(&last_key_time, (atomic_val_t)k_uptime_get_32());
+        /* The key that wakes the keyboard from deep sleep arrives before the display queue
+         * exists; zmk_display_status_screen() starts the timer in that case. */
+        if (zmk_display_is_initialized()) {
+            k_work_reschedule_for_queue(zmk_display_work_q(), &idle_work, K_NO_WAIT);
+        }
     }
     return ZMK_EV_EVENT_BUBBLE;
 }
@@ -532,12 +531,10 @@ lv_obj_t *zmk_display_status_screen(void) {
     lv_obj_align(fb_img, LV_ALIGN_TOP_LEFT, 0, 0);
     lv_obj_set_style_pad_all(screen, 0, 0);
     lv_obj_set_style_border_width(screen, 0, 0);
-    lv_obj_set_style_bg_color(screen, lv_color_black(), 0);
+    lv_obj_set_style_bg_color(screen, lv_color_white(), 0); /* = dark on this panel */
     lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
 
-    /* Prepare idle handling before any widget init (widget init calls redraw). */
-    k_work_init_delayable(&idle_work, idle_work_cb);
-    last_key_time = k_uptime_get();
+    atomic_set(&last_key_time, (atomic_val_t)k_uptime_get_32());
     st.show_status = true; /* show status right after power-on */
 
     widget_bat_init();
