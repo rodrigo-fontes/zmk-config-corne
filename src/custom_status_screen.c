@@ -8,7 +8,7 @@
  *
  * Left (central):  while typing -> battery %, USB/BT profile + connection, active
  *                  layer name, WPM; when idle (5 s without keys) -> FlipKin pet
- *                  (polvo companion, original 1-bit sprite from FlipKin Bit).
+ *                  (polvo companion, original sprite) animated until the display blanks.
  * Right (peripheral): while typing -> split link + battery,
  *                     when idle -> FlipKin logo drawn horizontally (128x32).
  *
@@ -25,8 +25,10 @@
 #include <zephyr/logging/log.h>
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
+#include <zmk/activity.h>
 #include <zmk/display.h>
 #include <zmk/event_manager.h>
+#include <zmk/events/activity_state_changed.h>
 #include <zmk/events/position_state_changed.h>
 
 #define PHYS_W 128
@@ -196,40 +198,75 @@ static void port_text_centered(const char *s, int top, int scale) {
 
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
 
-/* FlipKin pet (polvo companheiro), 15x14, from flipkin-bit motor frame "parado" t=0. */
-#define PET_W 15
-#define PET_H 14
+/* FlipKin pet (polvo companheiro), 16x12, from the FlipKin console sprite (app/pets/polvo.mjs):
+ * '#' always lit, 'e' eyelid (lit only when blinking), 'a'/'b' tentacles that alternate. */
+#define PET_W 16
+#define PET_H 12
+#define PET_SCALE 2
+#define PET_TOP 52        /* portrait y of the head at rest */
+#define PET_GROUND_Y 78   /* portrait y of the dotted ground */
+#define PET_FRAMES 12     /* one full loop */
+#define PET_FRAME_MS 500  /* same 2 frames/s as the FlipKin console */
 static const char *const flipkin_pet[PET_H] = {
-    ".....######....",
-    "...##......##..",
-    "..#..........#.",
-    ".#..##....##..#",
-    ".#............#",
-    ".#............#",
-    "..#..........#.",
-    "..#.########.#.",
-    ".#.#.#....#.#..",
-    "#..#..#..#..#..",
-    ".#.#.#....#.#..",
-    "...#........##.",
-    "...............",
-    "#.#.#.#.#.#.#.#",
+    ".....######.....",
+    "...##......##...",
+    "..#..........#..",
+    ".#..##....##..#.",
+    ".#..ee....ee..#.",
+    ".#............#.",
+    "..#..........#..",
+    "..#.########.#..",
+    ".a.#.#....#.#.b.",
+    "a..#..#..#..#..b",
+    ".a.#.#....#.#.b.",
+    "..b#........#a..",
 };
 
+static uint8_t pet_frame; /* display queue only */
+
+/* Bubble that rises from the head and grows on the way up. age: 0..PET_FRAMES-1 */
+static void draw_pet_bubble(int x, int age) {
+    int y = PET_TOP - 8 - age * 4;
+    int size = age < 3 ? 2 : (age < 8 ? 3 : 4);
+
+    x += (age / 2) % 2; /* slight sway */
+    for (int dy = 0; dy < size; dy++) {
+        for (int dx = 0; dx < size; dx++) {
+            bool edge_x = dx == 0 || dx == size - 1;
+            bool edge_y = dy == 0 || dy == size - 1;
+            /* size 2: dot; 3 and 4: ring without corners */
+            if (size == 2 || edge_x != edge_y) {
+                port_px(x + dx, y + dy, true);
+            }
+        }
+    }
+}
+
 static void draw_pet_portrait(void) {
-    int x0 = (PORT_W - PET_W * 2) / 2;
-    int y0 = (PORT_H - PET_H * 2) / 2;
+    char lit_tentacle = (pet_frame % 2) ? 'b' : 'a';
+    bool blink = (pet_frame % 6) == 5;             /* every 3 s */
+    int top = PET_TOP - ((pet_frame / 2) % 2) * 2; /* float 2 px up and down */
+
     for (int y = 0; y < PET_H; y++) {
         for (int x = 0; x < PET_W; x++) {
-            if (flipkin_pet[y][x] == '#') {
-                for (int dy = 0; dy < 2; dy++) {
-                    for (int dx = 0; dx < 2; dx++) {
-                        port_px(x0 + x * 2 + dx, y0 + y * 2 + dy, true);
+            char c = flipkin_pet[y][x];
+            if (c == '#' || c == lit_tentacle || (c == 'e' && blink)) {
+                for (int dy = 0; dy < PET_SCALE; dy++) {
+                    for (int dx = 0; dx < PET_SCALE; dx++) {
+                        port_px(x * PET_SCALE + dx, top + y * PET_SCALE + dy, true);
                     }
                 }
             }
         }
     }
+
+    for (int x = 0; x < PORT_W; x += 4) {
+        port_hline(x, x + 1, PET_GROUND_Y, true);
+        port_hline(x, x + 1, PET_GROUND_Y + 1, true);
+    }
+
+    draw_pet_bubble(21, pet_frame);
+    draw_pet_bubble(8, (pet_frame + PET_FRAMES / 2) % PET_FRAMES);
 }
 
 #endif /* CONFIG_ZMK_SPLIT_ROLE_CENTRAL */
@@ -495,6 +532,22 @@ static void idle_work_cb(struct k_work *work) {
     st.show_status = show_status;
     k_mutex_unlock(&st_mutex);
 
+#if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+    if (!show_status) {
+        /* Animate the pet only while the panel is on: ZMK blanks it when activity goes idle. */
+        if (changed) {
+            pet_frame = 0;
+        } else if (zmk_activity_get_state() == ZMK_ACTIVITY_ACTIVE) {
+            pet_frame = (pet_frame + 1) % PET_FRAMES;
+        } else {
+            return;
+        }
+        redraw();
+        k_work_reschedule_for_queue(zmk_display_work_q(), &idle_work, K_MSEC(PET_FRAME_MS));
+        return;
+    }
+#endif
+
     if (changed) {
         redraw();
     }
@@ -520,6 +573,25 @@ static int key_listener_cb(const zmk_event_t *eh) {
 
 ZMK_LISTENER(corne_oled_keys, key_listener_cb);
 ZMK_SUBSCRIPTION(corne_oled_keys, zmk_position_state_changed);
+
+#if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+/* Stop the pet when the panel blanks (30 s) or sleeps, and resume when it lights up again. */
+static int pet_activity_cb(const zmk_event_t *eh) {
+    const struct zmk_activity_state_changed *ev = as_zmk_activity_state_changed(eh);
+    if (ev == NULL || !zmk_display_is_initialized()) {
+        return ZMK_EV_EVENT_BUBBLE;
+    }
+    if (ev->state == ZMK_ACTIVITY_ACTIVE) {
+        k_work_reschedule_for_queue(zmk_display_work_q(), &idle_work, K_NO_WAIT);
+    } else {
+        k_work_cancel_delayable(&idle_work);
+    }
+    return ZMK_EV_EVENT_BUBBLE;
+}
+
+ZMK_LISTENER(corne_oled_pet, pet_activity_cb);
+ZMK_SUBSCRIPTION(corne_oled_pet, zmk_activity_state_changed);
+#endif
 
 /* ---------------------------------------------------------------- screen */
 

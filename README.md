@@ -22,7 +22,7 @@ com o layout estilo Glove80 (camadas **BAS**, **LOW**, **RAI**, **MAG**) e ZMK S
 ## Telas OLED (`src/custom_status_screen.c`)
 
 - **Esquerda (central):** bateria em %, USB ou perfil Bluetooth + conexão, camada ativa
-  (`BAS`/`LOW`/`RAI`/`MAG`) e WPM; após 5 s sem teclas, o pet do FlipKin.
+  (`BAS`/`LOW`/`RAI`/`MAG`) e WPM; após 5 s sem teclas, o pet do FlipKin animado (tentáculos, piscada, flutuação e bolhas).
 - **Direita (periférica):** conexão com a esquerda e bateria em %; após 5 s sem teclas nela, a logo do FlipKin.
 - Após 30 s sem teclas a tela e os LEDs apagam; qualquer tecla acende de novo.
 
