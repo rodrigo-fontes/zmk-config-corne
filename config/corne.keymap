@@ -8,6 +8,19 @@
 #include <dt-bindings/zmk/keys.h>
 #include <dt-bindings/zmk/bt.h>
 
+/*
+ * Layer-tap do Enter (polegar direito, camada BAS).
+ * O padrão do &lt é tap-preferred: se o polegar soltar antes de 200 ms, sai Enter
+ * em vez da camada RAI. Com balanced, a camada ativa quando a outra tecla é
+ * pressionada e solta enquanto o polegar segue apertado (RAI + ' = ~, RAI + P = ?).
+ * Sobrescrever o nó &lt mantém o binding &lt 2 ENTER; o ZMK Studio continua vendo Layer-Tap
+ * e não edita flavor nem tapping-term.
+ */
+&lt {
+    flavor = "balanced";
+    tapping-term-ms = <200>;
+};
+
 / {
     chosen {
         zmk,physical-layout = &foostan_corne_6col_layout;
@@ -31,7 +44,7 @@
             bindings = <
                 &kp ESC        &kp HOME       &kp UP         &kp END        &kp PG_UP      &kp DEL   &kp N7         &kp N8         &kp N9         &kp FSLH       &kp MINUS      &kp BSPC
                 &kp LCTRL      &kp LEFT       &kp DOWN       &kp RIGHT      &kp PG_DN      &kp INS   &kp N4         &kp N5         &kp N6         &kp LS(N8)     &kp LS(EQUAL)  &kp CAPS
-                &kp LSHFT      &kp C_MUTE     &kp C_VOL_DN   &kp C_VOL_UP   &kp C_PREV     &kp C_NEXT   &kp N1         &kp N2         &kp N3         &kp N0         &kp DOT        &kp ENTER
+                &kp LSHFT      &kp C_MUTE     &kp C_VOL_DN   &kp C_VOL_UP   &kp C_PREV     &kp C_NEXT   &kp N1         &kp N2         &kp N3         &kp N0         &kp DOT        &none
                                     &kp LGUI        &trans          &kp BSPC   &kp SPACE       &mo 3           &kp LALT
             >;
         };
@@ -40,8 +53,8 @@
             display-name = "RAI";
             bindings = <
                 &kp LS(N1)     &kp LS(N2)     &kp LS(N3)     &kp LS(N4)     &kp LS(N5)     &kp LS(N6)   &kp LS(N7)     &kp LS(N8)     &kp LS(N9)     &kp LS(N0)     &kp LS(FSLH)   &kp DEL
-                &kp F1         &kp F2         &kp F3         &kp F4         &kp F5         &kp F6   &kp MINUS      &kp EQUAL      &kp LBKT       &kp RBKT       &kp BSLH       &kp GRAVE
-                &kp F7         &kp F8         &kp F9         &kp F10        &kp F11        &kp F12   &kp LS(MINUS)  &kp LS(EQUAL)  &kp LS(LBKT)   &kp LS(RBKT)   &kp LS(BSLH)   &kp LS(GRAVE)
+                &kp F1         &kp F2         &kp F3         &kp F4         &kp F5         &kp F6   &kp MINUS      &kp EQUAL      &kp LBKT       &kp RBKT       &kp BSLH       &kp LS(GRAVE)
+                &kp F7         &kp F8         &kp F9         &kp F10        &kp F11        &kp F12   &kp LS(MINUS)  &kp LS(EQUAL)  &kp LS(LBKT)   &kp LS(RBKT)   &kp LS(BSLH)   &kp GRAVE
                                     &kp LGUI        &mo 3           &kp BSPC   &kp SPACE       &trans          &kp LALT
             >;
         };
